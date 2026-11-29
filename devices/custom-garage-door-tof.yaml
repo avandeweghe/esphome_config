@@ -25,7 +25,7 @@ substitutions:
   # Project Name
   project_name: "Custom.Garage-Door-ToF"
   # Release version of this yaml file
-  project_version: "v0.4.0"
+  project_version: "v0.4.1"
   # Relay input pin and button-press length
   relay_pin: GPIO4
   relay_pulse: 500ms
@@ -36,6 +36,8 @@ substitutions:
   i2c_scl: GPIO6
   # 100kHz for the cable to the remote sensor (keep it under ~1.5 m)
   i2c_frequency: 100kHz
+  # Reboot if a sensor that has worked stops reporting for this long (I2C hang)
+  stall_timeout: "30000"
   # Default calibration distances (m); adjustable from Home Assistant
   closed_distance: "2.40"
   open_distance: "0.35"
@@ -57,6 +59,25 @@ esp32:
     sdkconfig_options:
       # Extend the watchdog timeout, so the device reboots if the device appears locked up for over 10 seconds.
       CONFIG_ESP_TASK_WDT_TIMEOUT_S: "10"
+
+globals:
+  # millis() of the last valid distance reading (0 = none since boot)
+  - id: last_ok
+    type: uint32_t
+    initial_value: "0"
+
+interval:
+  # Watchdog: an I2C fault leaves the distance (and the OLED) frozen. Reboot to recover the bus.
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(last_ok) != 0 && (millis() - id(last_ok)) > ${stall_timeout};'
+          then:
+            - logger.log:
+                level: ERROR
+                format: "Distance sensor stalled, rebooting"
+            - lambda: App.safe_reboot();
 
 i2c:
   id: bus_a
@@ -121,6 +142,8 @@ sensor:
     i2c_id: bus_a
     icon: mdi:ruler
     update_interval: 250ms
+    on_raw_value:
+      - lambda: 'if (!isnan(x)) id(last_ok) = millis();'
     filters:
       # Drop single-sample spikes, publish every 0.5 s
       - median:
@@ -223,7 +246,9 @@ display:
     address: 0x3C
     update_interval: 500ms
     lambda: |-
-      if (isnan(id(door_pct).state)) {
+      if (id(last_ok) != 0 && (millis() - id(last_ok)) > 5000) {
+        it.print(36, 12, id(f_small), TextAlign::CENTER, "stale");
+      } else if (isnan(id(door_pct).state)) {
         it.print(36, 12, id(f_small), TextAlign::CENTER, "no reading");
       } else {
         it.printf(36, 12, id(f_big), TextAlign::CENTER, "%.0f%%", id(door_pct).state);
