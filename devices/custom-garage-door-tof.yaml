@@ -35,7 +35,7 @@ substitutions:
   i2c_sda: GPIO5
   i2c_scl: GPIO6
   # 50kHz (slow, for rise time) over the cable to the remote sensor (keep it under ~1.5 m)
-  i2c_frequency: 50kHz
+  i2c_frequency: 100kHz
   # Reboot if a sensor that has worked stops reporting for this long (I2C hang)
   stall_timeout: "30000"
   # Default calibration distances (m); adjustable from Home Assistant
