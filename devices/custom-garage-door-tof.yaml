@@ -177,7 +177,7 @@ binary_sensor:
     device_class: garage_door   # on = open, off = closed
     pin:
       number: ${reed_pin}
-      inverted: true
+      #inverted: true
       mode:
         input: true
         pullup: true
