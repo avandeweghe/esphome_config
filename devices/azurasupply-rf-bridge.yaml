@@ -94,7 +94,7 @@ remote_receiver:
             id(last_rf_frame).publish_state(bits);
             last_pub = t0;
           }
-          struct Code { const char *bits; int ch; int act; };  // act: 1 up, -1 down, 0 stop
+          struct Code { const char *bits; int ch; int act; };  // ch 0 = all channels; act: 1 up, -1 down, 0 stop
           static const Code codes[] = {
             {"0100000000000000000100011000111011001000011111010101101001100100010101100001110111110111011101111", 1, 1},  // D
             {"0100000000000000000100010011110111101011001000111110100100110100000011001100000001111011011111111", 1, 1},  // E
@@ -111,6 +111,11 @@ remote_receiver:
             {"0100000000000000000100011100101011000111011101011001011100001010111000110001110001110101111111101", 3, -1},  // N
             {"0100000000000000000100011001011111011100010011000101001010001010110100001011111000001001100111101", 3, -1},  // O
             {"0100000000000000000100010101010001001111111111110101001101010111111011011000101011100111100010101", 3, 0},  // M
+            {"0100000000000000000100011110011101001110010111100111100100101110000000111111011001100111010011011", 0, 1},  // all Up 1
+            {"0100000000000000000100011001110001101100011110111110110101100010010101000001011011110101010111001", 0, 1},  // all Up 2
+            {"0100000000000000000100011111101000111110011010001111100001010111010100100111110110001010000111001", 0, -1},  // all Down 1
+            {"0100000000000000000100010110011111101101100100100000000110011001101101110001100101011011000101001", 0, -1},  // all Down 2
+            {"0100000000000000000100010001100100011100011110111101110010101100010010110110010000111110111101101", 0, 0},  // all Stop
           };
           static uint32_t last_ms[4] = {0, 0, 0, 0};
           static int last_act[4] = {9, 9, 9, 9};
@@ -123,15 +128,18 @@ remote_receiver:
             if (last_act[c.ch] == c.act && now - last_ms[c.ch] < 3000) { last_ms[c.ch] = now; return; }
             last_act[c.ch] = c.act;
             last_ms[c.ch] = now;
-            cover::Cover *cv = c.ch == 1 ? (cover::Cover *) id(dining_blinds_1) : c.ch == 2 ? (cover::Cover *) id(dining_blinds_2) : (cover::Cover *) id(master_bedroom_blinds);
+            cover::Cover *all[3] = {id(dining_blinds_1), id(dining_blinds_2), id(master_bedroom_blinds)};
             ESP_LOGI("rf", "remote press: channel %d action %d", c.ch, c.act);
-            // Drive the position tracker without re-sending the RF code
+            // Drive the position trackers without re-sending the RF code
             id(from_remote) = true;
-            auto call = cv->make_call();
-            if (c.act > 0) call.set_command_open();
-            else if (c.act < 0) call.set_command_close();
-            else call.set_command_stop();
-            call.perform();
+            for (int k = 0; k < 3; k++) {
+              if (c.ch != 0 && c.ch != k + 1) continue;
+              auto call = all[k]->make_call();
+              if (c.act > 0) call.set_command_open();
+              else if (c.act < 0) call.set_command_close();
+              else call.set_command_stop();
+              call.perform();
+            }
             id(from_remote) = false;
             return;
           }
@@ -215,6 +223,7 @@ api:
 
 # Codes captured from the remote (97 bits each, last bit always 1). Per button press the
 # remote sends code 1 x2, then code 2 x6 (Stop is a single code x8).
+# All-channels bar (captured, receive only): Up = U1 x2 + U2 x many, Stop = one code, Down = D1 x2 + D2 x many
 # Channel 1 (verified on a real blind):
 #   Up = D x2 + E x6, Stop = A x8, Down = B x2 + C x6
 #   A  0100000000000000000100011011011100011111110110110110110010101011011100001001111110001110001100001
