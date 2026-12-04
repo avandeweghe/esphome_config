@@ -1,0 +1,259 @@
+# Zemismart / Azura Supply 433 MHz blind RF bridge (ESP32 + CC1101).
+# Replays the captured codes of a Zemismart ZMT6 6-channel remote; the motors are RF only
+# and don't report position, so the covers use assumed state.
+# Wiring (CC1101 module pin -> ESP32): 1 GND, 2 VCC (3.3 V), 3 GDO0 -> GPIO13 (TX data),
+#   4 CSN -> GPIO5, 5 SCK -> GPIO18, 6 MOSI -> GPIO23, 7 MISO -> GPIO19,
+#   8 GDO2 -> GPIO12 (RX data).
+# GPIO12 is a strapping pin (flash voltage): if the board fails to boot, move RX to GPIO25.
+packages:
+  base: !include ../common/base.yaml
+  wifi: !include ../common/wifi.yaml
+
+substitutions:
+  # Default name
+  name: "azurasupply-bridge"
+  # Default friendly name
+  friendly_name: "Azura Supply Bridge"
+  # Description as appears in ESPHome & top of webserver page
+  device_description: "433 MHz blind RF bridge (ESP32 + CC1101)"
+  # Project Name
+  project_name: "Zemismart.RF-Bridge"
+  # Release version of this yaml file
+  project_version: "v1.0.0"
+  # CC1101 pins
+  cc1101_cs_pin: GPIO5
+  cc1101_tx_pin: GPIO13
+  cc1101_rx_pin: GPIO12
+
+esphome:
+  comment: "${device_description}"
+  project:
+    name: "${project_name}"
+    version: "${project_version}"
+  on_boot:
+    priority: -100
+    then:
+      # Listen by default; the transmitter switches to TX only while sending
+      - cc1101.begin_rx: transceiver
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+spi:
+  clk_pin: GPIO18
+  miso_pin: GPIO19
+  mosi_pin: GPIO23
+
+cc1101:
+  id: transceiver
+  cs_pin: ${cc1101_cs_pin}
+  frequency: 433.92MHz
+  modulation_type: ASK/OOK
+  symbol_rate: 5000
+  filter_bandwidth: 203kHz
+
+remote_transmitter:
+  id: rf_tx
+  pin: ${cc1101_tx_pin}
+  carrier_duty_percent: 100%
+  non_blocking: true
+  on_transmit:
+    then:
+      - cc1101.begin_tx: transceiver
+  on_complete:
+    then:
+      - cc1101.begin_rx: transceiver
+
+remote_receiver:
+  id: rf_rx
+  pin: ${cc1101_rx_pin}
+  filter: 100us
+  idle: 10ms
+  buffer_size: 10kb
+  tolerance: 25%
+  # One log line per real frame: the 97 pulse-width bits (1 = long mark).
+  # Use it to capture new codes: press a remote button and read the log.
+  on_raw:
+    then:
+      - lambda: |-
+          if (x.size() < 190 || x[0] < 2000) return;
+          std::string bits;
+          for (size_t i = 2; i < x.size(); i += 2) bits += (x[i] > 500) ? '1' : '0';
+          ESP_LOGI("rf", "frame bits=%s", bits.c_str());
+
+# Frame: start 3050us mark / 1530us space, then 97 bits.
+#   bit 0 = 330us mark / 690us space, bit 1 = 660us mark / 365us space.
+# Repeats are ~20ms apart. Timings measured from the captured remote.
+script:
+  - id: send_bits
+    mode: queued
+    parameters:
+      bits: string
+      repeats: int
+    then:
+      - remote_transmitter.transmit_raw:
+          transmitter_id: rf_tx
+          code: !lambda |-
+            std::vector<int32_t> v;
+            v.push_back(3050);
+            v.push_back(-1530);
+            for (size_t i = 0; i < bits.size(); i++) {
+              if (bits[i] == '1') { v.push_back(660); v.push_back(-365); }
+              else { v.push_back(330); v.push_back(-690); }
+            }
+            return v;
+          repeat:
+            times: !lambda 'return repeats;'
+            wait_time: 20ms
+      # Let the burst finish before the next queued script run starts
+      - delay: !lambda 'return repeats * 130 + 30;'
+
+  # One button press = an optional first code (a, sent a_n times) followed by a second
+  # code (b, sent b_n times). Stop is just one code (a_n = 0 skips the first).
+  - id: send_press
+    mode: queued
+    parameters:
+      a: string
+      a_n: int
+      b: string
+      b_n: int
+    then:
+      - if:
+          condition:
+            lambda: 'return a_n > 0;'
+          then:
+            - script.execute:
+                id: send_bits
+                bits: !lambda 'return a;'
+                repeats: !lambda 'return a_n;'
+      - script.execute:
+          id: send_bits
+          bits: !lambda 'return b;'
+          repeats: !lambda 'return b_n;'
+
+api:
+  actions:
+    # Send an arbitrary captured frame, e.g. from Developer tools > Actions
+    - action: send_bits
+      variables:
+        bits: string
+        repeats: int
+      then:
+        - script.execute:
+            id: send_bits
+            bits: !lambda 'return bits;'
+            repeats: !lambda 'return repeats;'
+
+# Codes captured from the remote (97 bits each, last bit always 1). Per button press the
+# remote sends code 1 x2, then code 2 x6 (Stop is a single code x8).
+# Channel 1 (verified on a real blind):
+#   Up = D x2 + E x6, Stop = A x8, Down = B x2 + C x6
+#   A  0100000000000000000100011011011100011111110110110110110010101011011100001001111110001110001100001
+#   B  0100000000000000000100011011001011011110100000011101001011000100001010001101000000001011011000111
+#   C  0100000000000000000100010111001000011110000111010001110111110000000111001101101100110001100011001
+#   D  0100000000000000000100011000111011001000011111010101101001100100010101100001110111110111011101111
+#   E  0100000000000000000100010011110111101011001000111110100100110100000011001100000001111011011111111
+# Channel 2 (captured, not yet verified on a real blind):
+#   Up = F x2 + G x6, Stop = H x8, Down = I x2 + J x6
+#   F  0100000000000000000100010101100110111111110111101000110001001101010010111100110001010111000001011
+#   G  0100000000000000000100011011110010011010111011011110110100100000111111101111101110001111001111001
+#   H  0100000000000000000100010110011001000101010001001110010001110110100101001001001000000100100101011
+#   I  0100000000000000000100010101101111110101011010100011011000001011101101010101110101010111011100011
+#   J  0100000000000000000100011111101100111011010111010111010101010111100000000010111110010000111001001
+# Channel 3 (captured, not yet verified on a real blind):
+#   Up = K x2 + L x6, Stop = M x8, Down = N x2 + O x6
+#   (N was only seen once: the receiver can miss the first frame of a burst)
+#   K  0100000000000000000100011111000001110010011001000001100011000110001001011110000011101100110111001
+#   L  0100000000000000000100010101010011001101011010000011010001100001100000100101011001110110111100101
+#   M  0100000000000000000100010101010001001111111111110101001101010111111011011000101011100111100010101
+#   N  0100000000000000000100011100101011000111011101011001011100001010111000110001110001110101111111101
+#   O  0100000000000000000100011001011111011100010011000101001010001010110100001011111000001001100111101
+cover:
+  - platform: template
+    name: "Dining Room Blinds #1"
+    id: dining_blinds_1
+    device_class: blind
+    optimistic: true
+    assumed_state: true
+    open_action:
+      - script.execute:
+          id: send_press
+          a: "0100000000000000000100011000111011001000011111010101101001100100010101100001110111110111011101111"
+          a_n: 2
+          b: "0100000000000000000100010011110111101011001000111110100100110100000011001100000001111011011111111"
+          b_n: 6
+    close_action:
+      - script.execute:
+          id: send_press
+          a: "0100000000000000000100011011001011011110100000011101001011000100001010001101000000001011011000111"
+          a_n: 2
+          b: "0100000000000000000100010111001000011110000111010001110111110000000111001101101100110001100011001"
+          b_n: 6
+    stop_action:
+      - script.execute:
+          id: send_press
+          a: ""
+          a_n: 0
+          b: "0100000000000000000100011011011100011111110110110110110010101011011100001001111110001110001100001"
+          b_n: 8
+
+  - platform: template
+    name: "Dining Room Blinds #2"
+    id: dining_blinds_2
+    device_class: blind
+    optimistic: true
+    assumed_state: true
+    open_action:
+      - script.execute:
+          id: send_press
+          a: "0100000000000000000100010101100110111111110111101000110001001101010010111100110001010111000001011"
+          a_n: 2
+          b: "0100000000000000000100011011110010011010111011011110110100100000111111101111101110001111001111001"
+          b_n: 6
+    close_action:
+      - script.execute:
+          id: send_press
+          a: "0100000000000000000100010101101111110101011010100011011000001011101101010101110101010111011100011"
+          a_n: 2
+          b: "0100000000000000000100011111101100111011010111010111010101010111100000000010111110010000111001001"
+          b_n: 6
+    stop_action:
+      - script.execute:
+          id: send_press
+          a: ""
+          a_n: 0
+          b: "0100000000000000000100010110011001000101010001001110010001110110100101001001001000000100100101011"
+          b_n: 8
+
+  - platform: template
+    name: "Master Bedroom Blinds"
+    id: master_bedroom_blinds
+    device_class: blind
+    optimistic: true
+    assumed_state: true
+    open_action:
+      - script.execute:
+          id: send_press
+          a: "0100000000000000000100011111000001110010011001000001100011000110001001011110000011101100110111001"
+          a_n: 2
+          b: "0100000000000000000100010101010011001101011010000011010001100001100000100101011001110110111100101"
+          b_n: 6
+    close_action:
+      - script.execute:
+          id: send_press
+          a: "0100000000000000000100011100101011000111011101011001011100001010111000110001110001110101111111101"
+          a_n: 2
+          b: "0100000000000000000100011001011111011100010011000101001010001010110100001011111000001001100111101"
+          b_n: 6
+    stop_action:
+      - script.execute:
+          id: send_press
+          a: ""
+          a_n: 0
+          b: "0100000000000000000100010101010001001111111111110101001101010111111011011000101011100111100010101"
+          b_n: 8
+
+dashboard_import:
+  package_import_url: github://avandeweghe/esphome_config/devices/zemismart-rf-bridge.yaml@main
