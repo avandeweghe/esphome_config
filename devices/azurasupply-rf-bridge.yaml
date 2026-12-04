@@ -94,7 +94,7 @@ remote_receiver:
             id(last_rf_frame).publish_state(bits);
             last_pub = t0;
           }
-          struct Code { const char *bits; int ch; int act; };  // ch 0 = all channels; act: 1 up, -1 down, 0 stop
+          struct Code { const char *bits; int ch; int act; };  // ch 0 = all-channels bar (dining #1 + #2 only); act: 1 up, -1 down, 0 stop
           static const Code codes[] = {
             {"0100000000000000000100011000111011001000011111010101101001100100010101100001110111110111011101111", 1, 1},  // D
             {"0100000000000000000100010011110111101011001000111110100100110100000011001100000001111011011111111", 1, 1},  // E
@@ -133,7 +133,7 @@ remote_receiver:
             // Drive the position trackers without re-sending the RF code
             id(from_remote) = true;
             for (int k = 0; k < 3; k++) {
-              if (c.ch != 0 && c.ch != k + 1) continue;
+              if (c.ch == 0 ? k > 1 : c.ch != k + 1) continue;  // all = the two dining blinds only
               auto call = all[k]->make_call();
               if (c.act > 0) call.set_command_open();
               else if (c.act < 0) call.set_command_close();
@@ -223,7 +223,7 @@ api:
 
 # Codes captured from the remote (97 bits each, last bit always 1). Per button press the
 # remote sends code 1 x2, then code 2 x6 (Stop is a single code x8).
-# All-channels bar (captured, receive only): Up = U1 x2 + U2 x many, Stop = one code, Down = D1 x2 + D2 x many
+# All-channels bar (captured, receive only; it only drives the two dining blinds): Up = U1 x2 + U2 x many, Stop = one code, Down = D1 x2 + D2 x many
 # Channel 1 (verified on a real blind):
 #   Up = D x2 + E x6, Stop = A x8, Down = B x2 + C x6
 #   A  0100000000000000000100011011011100011111110110110110110010101011011100001001111110001110001100001
