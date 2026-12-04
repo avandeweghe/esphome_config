@@ -85,6 +85,12 @@ remote_receiver:
           ESP_LOGI("rf", "frame bits=%s", bits.c_str());
           // Ignore our own transmissions (the receiver hears them)
           if (id(send_press).is_running() || id(send_bits).is_running() || millis() - id(last_tx) < 500) return;
+          // Publish every foreign frame so unknown buttons (e.g. the all-channels bar) can be read from HA
+          static uint32_t last_pub = 0;
+          uint32_t t0 = millis();
+          if (t0 - last_pub > 1000) id(last_rf_frame).publish_state("");
+          id(last_rf_frame).publish_state(bits);
+          last_pub = t0;
           struct Code { const char *bits; int ch; int act; };  // act: 1 up, -1 down, 0 stop
           static const Code codes[] = {
             {"0100000000000000000100011000111011001000011111010101101001100100010101100001110111110111011101111", 1, 1},  // D
