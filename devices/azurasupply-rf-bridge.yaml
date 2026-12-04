@@ -256,4 +256,4 @@ cover:
           b_n: 8
 
 dashboard_import:
-  package_import_url: github://avandeweghe/esphome_config/devices/zemismart-rf-bridge.yaml@main
+  package_import_url: github://avandeweghe/esphome_config/devices/azurasupply-rf-bridge.yaml@main
