@@ -21,6 +21,8 @@ substitutions:
   project_name: "Zemismart.RF-Bridge"
   # Release version of this yaml file
   project_version: "v1.0.0"
+  # Times each button press is sent
+  press_repeats: "2"
   # CC1101 pins
   cc1101_cs_pin: GPIO5
   cc1101_tx_pin: GPIO13
@@ -195,18 +197,22 @@ script:
             lambda: 'return id(from_remote);'
           then:
             - script.stop: send_press
-      - if:
-          condition:
-            lambda: 'return a_n > 0;'
+      # Send the whole press twice in case the motor missed the first one (codes are not toggles)
+      - repeat:
+          count: ${press_repeats}
           then:
-            - script.execute:
-                id: send_bits
-                bits: !lambda 'return a;'
-                repeats: !lambda 'return a_n;'
-      - script.execute:
-          id: send_bits
-          bits: !lambda 'return b;'
-          repeats: !lambda 'return b_n;'
+          - if:
+              condition:
+                lambda: 'return a_n > 0;'
+              then:
+                - script.execute:
+                    id: send_bits
+                    bits: !lambda 'return a;'
+                    repeats: !lambda 'return a_n;'
+          - script.execute:
+              id: send_bits
+              bits: !lambda 'return b;'
+              repeats: !lambda 'return b_n;'
 
 api:
   actions:
