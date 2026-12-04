@@ -1,6 +1,7 @@
 # Zemismart / Azura Supply 433 MHz blind RF bridge (ESP32 + CC1101).
 # Replays the captured codes of a Zemismart ZMT6 6-channel remote; the motors are RF only
-# and don't report position, so the covers use assumed state.
+# and don't report position, so position is tracked here from travel times (time_based covers),
+# and presses of the physical remote (heard by the CC1101) move the tracker too.
 # Wiring (CC1101 module pin -> ESP32): 1 GND, 2 VCC (3.3 V), 3 GDO0 -> GPIO13 (TX data),
 #   4 CSN -> GPIO5, 5 SCK -> GPIO18, 6 MOSI -> GPIO23, 7 MISO -> GPIO19,
 #   8 GDO2 -> GPIO12 (RX data).
@@ -82,10 +83,61 @@ remote_receiver:
           std::string bits;
           for (size_t i = 2; i < x.size(); i += 2) bits += (x[i] > 500) ? '1' : '0';
           ESP_LOGI("rf", "frame bits=%s", bits.c_str());
+          // Ignore our own transmissions (the receiver hears them)
+          if (id(send_press).is_running() || id(send_bits).is_running() || millis() - id(last_tx) < 500) return;
+          struct Code { const char *bits; int ch; int act; };  // act: 1 up, -1 down, 0 stop
+          static const Code codes[] = {
+            {"0100000000000000000100011000111011001000011111010101101001100100010101100001110111110111011101111", 1, 1},  // D
+            {"0100000000000000000100010011110111101011001000111110100100110100000011001100000001111011011111111", 1, 1},  // E
+            {"0100000000000000000100011011001011011110100000011101001011000100001010001101000000001011011000111", 1, -1},  // B
+            {"0100000000000000000100010111001000011110000111010001110111110000000111001101101100110001100011001", 1, -1},  // C
+            {"0100000000000000000100011011011100011111110110110110110010101011011100001001111110001110001100001", 1, 0},  // A
+            {"0100000000000000000100010101100110111111110111101000110001001101010010111100110001010111000001011", 2, 1},  // F
+            {"0100000000000000000100011011110010011010111011011110110100100000111111101111101110001111001111001", 2, 1},  // G
+            {"0100000000000000000100010101101111110101011010100011011000001011101101010101110101010111011100011", 2, -1},  // I
+            {"0100000000000000000100011111101100111011010111010111010101010111100000000010111110010000111001001", 2, -1},  // J
+            {"0100000000000000000100010110011001000101010001001110010001110110100101001001001000000100100101011", 2, 0},  // H
+            {"0100000000000000000100011111000001110010011001000001100011000110001001011110000011101100110111001", 3, 1},  // K
+            {"0100000000000000000100010101010011001101011010000011010001100001100000100101011001110110111100101", 3, 1},  // L
+            {"0100000000000000000100011100101011000111011101011001011100001010111000110001110001110101111111101", 3, -1},  // N
+            {"0100000000000000000100011001011111011100010011000101001010001010110100001011111000001001100111101", 3, -1},  // O
+            {"0100000000000000000100010101010001001111111111110101001101010111111011011000101011100111100010101", 3, 0},  // M
+          };
+          static uint32_t last_ms[4] = {0, 0, 0, 0};
+          static int last_act[4] = {9, 9, 9, 9};
+          for (const Code &c : codes) {
+            if (bits.size() != 97) break;
+            int diff = 0;
+            for (size_t i = 0; i < 97; i++) diff += (bits[i] != c.bits[i]);
+            if (diff > 3) continue;
+            uint32_t now = millis();
+            if (last_act[c.ch] == c.act && now - last_ms[c.ch] < 3000) { last_ms[c.ch] = now; return; }
+            last_act[c.ch] = c.act;
+            last_ms[c.ch] = now;
+            cover::Cover *cv = c.ch == 1 ? (cover::Cover *) id(dining_blinds_1) : c.ch == 2 ? (cover::Cover *) id(dining_blinds_2) : (cover::Cover *) id(master_bedroom_blinds);
+            ESP_LOGI("rf", "remote press: channel %d action %d", c.ch, c.act);
+            // Drive the position tracker without re-sending the RF code
+            id(from_remote) = true;
+            auto call = cv->make_call();
+            if (c.act > 0) call.set_command_open();
+            else if (c.act < 0) call.set_command_close();
+            else call.set_command_stop();
+            call.perform();
+            id(from_remote) = false;
+            return;
+          }
 
 # Frame: start 3050us mark / 1530us space, then 97 bits.
 #   bit 0 = 330us mark / 690us space, bit 1 = 660us mark / 365us space.
 # Repeats are ~20ms apart. Timings measured from the captured remote.
+globals:
+  - id: from_remote
+    type: bool
+    initial_value: 'false'
+  - id: last_tx
+    type: uint32_t
+    initial_value: '0'
+
 script:
   - id: send_bits
     mode: queued
@@ -109,6 +161,7 @@ script:
             wait_time: 20ms
       # Let the burst finish before the next queued script run starts
       - delay: !lambda 'return repeats * 130 + 30;'
+      - lambda: 'id(last_tx) = millis();'
 
   # One button press = an optional first code (a, sent a_n times) followed by a second
   # code (b, sent b_n times). Stop is just one code (a_n = 0 skips the first).
@@ -120,6 +173,11 @@ script:
       b: string
       b_n: int
     then:
+      - if:
+          condition:
+            lambda: 'return id(from_remote);'
+          then:
+            - script.stop: send_press
       - if:
           condition:
             lambda: 'return a_n > 0;'
@@ -171,12 +229,14 @@ api:
 #   N  0100000000000000000100011100101011000111011101011001011100001010111000110001110001110101111111101
 #   O  0100000000000000000100011001011111011100010011000101001010001010110100001011111000001001100111101
 cover:
-  - platform: template
+  - platform: time_based
     name: "Dining Room Blinds #1"
     id: dining_blinds_1
     device_class: blind
-    optimistic: true
     assumed_state: true
+    has_built_in_endstop: true
+    open_duration: 34s
+    close_duration: 34s
     open_action:
       - script.execute:
           id: send_press
@@ -199,12 +259,14 @@ cover:
           b: "0100000000000000000100011011011100011111110110110110110010101011011100001001111110001110001100001"
           b_n: 8
 
-  - platform: template
+  - platform: time_based
     name: "Dining Room Blinds #2"
     id: dining_blinds_2
     device_class: blind
-    optimistic: true
     assumed_state: true
+    has_built_in_endstop: true
+    open_duration: 34s
+    close_duration: 34s
     open_action:
       - script.execute:
           id: send_press
@@ -227,12 +289,14 @@ cover:
           b: "0100000000000000000100010110011001000101010001001110010001110110100101001001001000000100100101011"
           b_n: 8
 
-  - platform: template
+  - platform: time_based
     name: "Master Bedroom Blinds"
     id: master_bedroom_blinds
     device_class: blind
-    optimistic: true
     assumed_state: true
+    has_built_in_endstop: true
+    open_duration: 26s
+    close_duration: 26s
     open_action:
       - script.execute:
           id: send_press
