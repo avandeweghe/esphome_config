@@ -85,12 +85,15 @@ remote_receiver:
           ESP_LOGI("rf", "frame bits=%s", bits.c_str());
           // Ignore our own transmissions (the receiver hears them)
           if (id(send_press).is_running() || id(send_bits).is_running() || millis() - id(last_tx) < 500) return;
-          // Publish every foreign frame so unknown buttons (e.g. the all-channels bar) can be read from HA
-          static uint32_t last_pub = 0;
-          uint32_t t0 = millis();
-          if (t0 - last_pub > 1000) id(last_rf_frame).publish_state("");
-          id(last_rf_frame).publish_state(bits);
-          last_pub = t0;
+          // RF Monitor switch: publish every received frame (not our own) so unknown buttons,
+          // e.g. the all-channels bar, can be read from HA
+          if (id(rf_monitor).state) {
+            static uint32_t last_pub = 0;
+            uint32_t t0 = millis();
+            if (t0 - last_pub > 1000) id(last_rf_frame).publish_state("");
+            id(last_rf_frame).publish_state(bits);
+            last_pub = t0;
+          }
           struct Code { const char *bits; int ch; int act; };  // act: 1 up, -1 down, 0 stop
           static const Code codes[] = {
             {"0100000000000000000100011000111011001000011111010101101001100100010101100001110111110111011101111", 1, 1},  // D
@@ -234,6 +237,19 @@ api:
 #   M  0100000000000000000100010101010001001111111111110101001101010111111011011000101011100111100010101
 #   N  0100000000000000000100011100101011000111011101011001011100001010111000110001110001110101111111101
 #   O  0100000000000000000100011001011111011100010011000101001010001010110100001011111000001001100111101
+switch:
+  - platform: template
+    name: "RF Monitor"
+    id: rf_monitor
+    icon: mdi:radio-tower
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+    turn_off_action:
+      - text_sensor.template.publish:
+          id: last_rf_frame
+          state: ""
+
 text_sensor:
   - platform: template
     name: "Last RF Frame"
