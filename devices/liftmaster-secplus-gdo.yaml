@@ -1,0 +1,127 @@
+# LiftMaster / Chamberlain Security+ 1.0 garage door controller (purple Learn button openers),
+# wired to the opener's wall-control terminals. ratgdo protocol (from the avandeweghe fork, which
+# adds invert_tx / invert_rx) on a Seeed XIAO ESP32-C3 with a BSS138 level shifter (non-inverting):
+#   XIAO 3V3 -> shifter LV          XIAO GND -> shifter GND -> opener WHITE
+#   XIAO D2 (GPIO4, TX) -> LV1, HV1 -> opener RED
+#   XIAO D7 (GPIO20, RX) -> LV2, HV2 -> opener RED (same wire as HV1)
+#   XIAO D1 (GPIO3, obstruction) -> LV3, HV3 -> opener BLACK (optional)
+#   Shifter HV pin: leave unconnected (the opener pulls the line up itself).
+# Avoid D6 (GPIO21): it outputs the boot log. For stock ratgdo-style transistor wiring,
+# set invert_tx / invert_rx back to true.
+packages:
+  base: !include ../common/base.yaml
+  wifi: !include ../common/wifi.yaml
+
+substitutions:
+  # Default name
+  name: "liftmaster-secplus-gdo"
+  # Default friendly name
+  friendly_name: "Garage Door Opener"
+  # Description as appears in ESPHome & top of webserver page
+  device_description: "LiftMaster Security+ 1.0 garage controller (XIAO ESP32-C3, ratgdo)"
+  # Project Name
+  project_name: "Custom.LiftMaster-SecPlus-GDO"
+  # Release version of this yaml file
+  project_version: "v1.0.0"
+  # Pins (XIAO ESP32-C3)
+  gdo_tx_pin: GPIO4
+  gdo_rx_pin: GPIO20
+  gdo_obst_pin: GPIO3
+  # Line polarity: false for the BSS138 level shifter, true for transistor (ratgdo) wiring
+  gdo_invert_tx: "false"
+  gdo_invert_rx: "false"
+
+esphome:
+  comment: "${device_description}"
+  project:
+    name: "${project_name}"
+    version: "${project_version}"
+
+esp32:
+  board: seeed_xiao_esp32c3
+  variant: esp32c3
+  framework:
+    type: esp-idf
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/avandeweghe/esphome-ratgdo
+      ref: main
+    refresh: 1h
+    components: [ratgdo]
+
+ratgdo:
+  id: gdo
+  protocol: secplusv1
+  output_gdo_pin: ${gdo_tx_pin}
+  input_gdo_pin: ${gdo_rx_pin}
+  input_obst_pin: ${gdo_obst_pin}
+  invert_tx: ${gdo_invert_tx}
+  invert_rx: ${gdo_invert_rx}
+  on_sync_failed:
+    then:
+      - logger.log: "Garage opener sync failed: check wiring and polarity"
+
+cover:
+  - platform: ratgdo
+    id: garage_door
+    device_class: garage
+    name: "Door"
+
+light:
+  - platform: ratgdo
+    id: garage_light
+    name: "Light"
+
+lock:
+  - platform: ratgdo
+    id: lock_remotes
+    name: "Lock remotes"
+
+binary_sensor:
+  - platform: ratgdo
+    type: obstruction
+    id: obstruction
+    name: "Obstruction"
+    device_class: problem
+  - platform: ratgdo
+    type: motion
+    id: motion
+    name: "Motion"
+    device_class: motion
+  - platform: ratgdo
+    type: button
+    id: wall_button
+    name: "Wall button"
+    entity_category: diagnostic
+
+number:
+  - platform: ratgdo
+    id: opening_duration
+    type: opening_duration
+    entity_category: config
+    name: "Opening duration"
+    unit_of_measurement: "s"
+  - platform: ratgdo
+    id: closing_duration
+    type: closing_duration
+    entity_category: config
+    name: "Closing duration"
+    unit_of_measurement: "s"
+
+button:
+  - platform: template
+    id: query_status
+    name: "Query status"
+    entity_category: diagnostic
+    on_press:
+      - lambda: id(gdo).query_status();
+  - platform: template
+    id: toggle_door
+    name: "Toggle door"
+    on_press:
+      - lambda: id(gdo).door_toggle();
+
+dashboard_import:
+  package_import_url: github://avandeweghe/esphome_config/devices/liftmaster-secplus-gdo.yaml@main
