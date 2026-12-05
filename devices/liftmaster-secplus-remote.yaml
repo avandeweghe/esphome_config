@@ -1,0 +1,141 @@
+# LiftMaster / Chamberlain Security+ 1.0 garage remote (purple Learn button, 315 MHz),
+# ESP32-C3 SuperMini + CC1101. Acts as its own remote with a remote ID generated for the
+# device (not a copy of an existing remote). Pair it: press the opener's purple Learn button,
+# then press "Garage Remote" in HA (twice if needed) within 30 s.
+# The CC1101 module used is tuned for 433 MHz, so 315 MHz range is short.
+# Wiring (CC1101 pin -> C3): 1 GND, 2 VCC (3.3 V), 3 GDO0 -> GPIO3 (TX data),
+#   4 CSN -> GPIO7, 5 SCK -> GPIO4, 6 MOSI -> GPIO6, 7 MISO -> GPIO5, 8 GDO2 unused.
+#
+# The remote ID (Security+ fixed code, a number below 3^20 = 3486784401) lives in secrets.yaml
+# as garage_secplus_fixed, never in this public repo: anyone with it could forge codes, since
+# the Security+ 1.0 algorithm is public. Generate one at random (for a remote: (id // 9) % 3 != 0).
+# Changing it makes a new remote that the opener has to learn.
+packages:
+  base: !include ../common/base.yaml
+  wifi: !include ../common/wifi.yaml
+
+substitutions:
+  # Default name
+  name: "liftmaster-secplus-remote"
+  # Default friendly name
+  friendly_name: "LiftMaster Security+ Remote"
+  # Description as appears in ESPHome & top of webserver page
+  device_description: "LiftMaster Security+ 1.0 garage remote, 315 MHz (ESP32-C3 + CC1101)"
+  # Project Name
+  project_name: "Custom.LiftMaster-SecPlus-Remote"
+  # Release version of this yaml file
+  project_version: "v1.0.0"
+  # Remote ID (see above)
+  secplus_fixed: !secret garage_secplus_fixed
+  # Rolling code a brand-new device starts from (the opener accepts forward jumps)
+  secplus_rolling_start: "3000"
+  # CC1101 pins
+  cc1101_cs_pin: GPIO7
+  cc1101_tx_pin: GPIO3
+
+esphome:
+  comment: "${device_description}"
+  project:
+    name: "${project_name}"
+    version: "${project_version}"
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+spi:
+  clk_pin: GPIO4
+  miso_pin: GPIO5
+  mosi_pin: GPIO6
+
+cc1101:
+  id: transceiver
+  cs_pin: ${cc1101_cs_pin}
+  frequency: 315MHz
+  modulation_type: ASK/OOK
+  symbol_rate: 5000
+
+remote_transmitter:
+  id: rf_tx
+  pin: ${cc1101_tx_pin}
+  carrier_duty_percent: 100%
+  non_blocking: true
+  on_transmit:
+    then:
+      - cc1101.begin_tx: transceiver
+  on_complete:
+    then:
+      - cc1101.set_idle: transceiver
+
+globals:
+  # Security+ rolling code; saved to flash on every press so it never goes backwards.
+  # If the opener ever ignores a press, press twice in a row to resync.
+  - id: secplus_rolling
+    type: uint32_t
+    restore_value: yes
+    initial_value: '${secplus_rolling_start}'
+
+script:
+  # One press: advance the rolling code, save it, send the Security+ 1.0 frame pair 6 times
+  - id: garage_press
+    mode: single
+    then:
+      - lambda: |-
+          id(secplus_rolling) += 3;
+          global_preferences->sync();
+          ESP_LOGI("secplus", "press: rolling=%u", (unsigned) id(secplus_rolling));
+      - remote_transmitter.transmit_raw:
+          transmitter_id: rf_tx
+          code: !lambda |-
+            // Security+ 1.0 encoding (after the public description in argilo/secplus)
+            uint32_t r = id(secplus_rolling) & 0xFFFFFFFEUL, rev = 0;
+            for (int i = 0; i < 32; i++) { rev = (rev << 1) | (r & 1); r >>= 1; }
+            uint64_t rr = rev, ff = ${secplus_fixed}ULL;
+            int rb[20], fb[20];
+            for (int i = 19; i >= 0; i--) { rb[i] = rr % 3; rr /= 3; fb[i] = ff % 3; ff /= 3; }
+            int code[40], acc = 0;
+            for (int i = 0; i < 20; i++) {
+              if (i == 0 || i == 10) acc = 0;
+              acc += rb[i]; code[2 * i] = rb[i];
+              acc += fb[i]; code[2 * i + 1] = acc % 3;
+            }
+            // Packet 1: sync 0 + symbols 0-19; packet 2: sync 2 + symbols 20-39; 10 blank symbols after each
+            std::vector<int> sym;
+            sym.push_back(0);
+            for (int i = 0; i < 20; i++) sym.push_back(code[i]);
+            for (int i = 0; i < 10; i++) sym.push_back(-1);
+            sym.push_back(2);
+            for (int i = 20; i < 40; i++) sym.push_back(code[i]);
+            for (int i = 0; i < 10; i++) sym.push_back(-1);
+            // Each symbol = 4 slots of 500 us: -1 off, 0 = 0001, 1 = 0011, 2 = 0111
+            std::vector<int32_t> v;
+            bool level = false; int32_t run = 0;
+            auto slot = [&](bool on) {
+              if (on != level && run > 0) { v.push_back(level ? run : -run); run = 0; }
+              level = on; run += 500;
+            };
+            for (int s : sym) {
+              int ones = (s < 0) ? 0 : s + 1;
+              for (int k = 0; k < 4; k++) slot(k >= 4 - ones);
+            }
+            if (run > 0) v.push_back(level ? run : -run);
+            return v;
+          repeat:
+            times: 6
+            wait_time: 0ms
+      # About 6 x 124 ms on air; don't accept another press until it's done
+      - delay: 800ms
+
+button:
+  - platform: template
+    name: "Garage Remote"
+    id: garage_remote
+    icon: mdi:garage-variant
+    on_press:
+      - script.execute: garage_press
+
+dashboard_import:
+  package_import_url: github://avandeweghe/esphome_config/devices/liftmaster-secplus-remote.yaml@main
