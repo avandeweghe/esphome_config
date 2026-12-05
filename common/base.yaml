@@ -12,6 +12,9 @@ substitutions:
   log_level: "DEBUG"
   # Enable or disable the use of IPv6 networking on the device
   ipv6_enable: "false"
+  # Serial-port logging: 0 = off (default; logging still works over the API/web), 115200 = on.
+  # Leave it 0 on devices whose hardware UART talks to another chip (Tuya MCU, CSE7766, ...).
+  logger_baud_rate: "0"
 
 esphome:
   name: "${name}"
@@ -37,7 +40,7 @@ ota:
 
 logger:
   id: logger_component
-  baud_rate: 0  # 0 Enables logging, but disables serial-port logging to free CPU and memory
+  baud_rate: ${logger_baud_rate}
   level: ${log_level}
 
 mdns:
