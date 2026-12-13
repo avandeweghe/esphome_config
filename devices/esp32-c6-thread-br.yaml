@@ -1,0 +1,64 @@
+# ESP32-C6 DevKitC-1 as a single-chip Thread border router (ESPHome 2026.11+, experimental).
+# Wi-Fi backhaul plus Thread on the C6's built-in 802.15.4 radio; both share one 2.4 GHz radio.
+# Every border router on the same Thread network uses the same network values below
+# (key in secrets.yaml as thread_network_key, 0x-prefixed hex). Home Assistant's Thread
+# integration needs this network's dataset set as preferred so Matter pairs devices onto it.
+# The device must be on the same network segment as Home Assistant (IPv6 route adverts, mDNS).
+# https://esphome.io/components/openthread/
+packages:
+  base: !include ../common/base.yaml
+  wifi: !include ../common/wifi.yaml
+  esp32: !include ../common/esp32.yaml
+
+substitutions:
+  # Default name
+  name: "thread-br"
+  # Default friendly name
+  friendly_name: "Thread Border Router"
+  # Description as appears in ESPHome & top of webserver page
+  device_description: "ESP32-C6 DevKitC-1 Thread border router"
+  # Project Name
+  project_name: "Espressif.ESP32-C6-Thread-BR"
+  # Release version of this yaml file
+  project_version: "v1.0.0"
+  # Thread border routing needs IPv6 on the LAN side
+  ipv6_enable: "true"
+  # Thread network (shared by every border router on it)
+  thread_network_name: "vdw-thread"
+  thread_channel: "25"
+  thread_pan_id: "0xb27a"
+  thread_ext_pan_id: "0xf686dd38a452debc"
+
+esphome:
+  comment: "${device_description}"
+  min_version: 2026.11.3
+  project:
+    name: "${project_name}"
+    version: "${project_version}"
+
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: esp32c6
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+# The border router needs Wi-Fi in station-only mode: no fallback hotspot.
+# Power saving off: Wi-Fi and Thread share the C6's one 2.4 GHz radio.
+wifi:
+  ap: !remove
+  enable_on_boot: true
+  power_save_mode: none
+
+captive_portal: !remove
+
+openthread:
+  border_router: {}
+  network_name: "${thread_network_name}"
+  channel: ${thread_channel}
+  pan_id: ${thread_pan_id}
+  ext_pan_id: ${thread_ext_pan_id}
+  network_key: !secret thread_network_key
+
+dashboard_import:
+  package_import_url: github://avandeweghe/esphome_config/devices/esp32-c6-thread-br.yaml@main
