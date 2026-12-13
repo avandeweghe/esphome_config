@@ -54,6 +54,9 @@ captive_portal: !remove
 
 openthread:
   border_router: {}
+  # Always apply the network values below; without this the dataset saved in flash
+  # on first boot wins and later YAML changes (name, channel, ...) are ignored.
+  force_dataset: true
   network_name: "${thread_network_name}"
   channel: ${thread_channel}
   pan_id: ${thread_pan_id}
