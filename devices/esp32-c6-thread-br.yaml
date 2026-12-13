@@ -1,8 +1,10 @@
 # ESP32-C6 DevKitC-1 as a single-chip Thread border router (ESPHome 2026.11+, experimental).
 # Wi-Fi backhaul plus Thread on the C6's built-in 802.15.4 radio; both share one 2.4 GHz radio.
-# Every border router on the same Thread network uses the same network values below
-# (key in secrets.yaml as thread_network_key, 0x-prefixed hex). Home Assistant's Thread
-# integration needs this network's dataset set as preferred so Matter pairs devices onto it.
+# The Thread network is one complete dataset (hex TLV) in secrets.yaml as thread_tlv:
+# name, channel, PAN IDs, network key, mesh-local prefix, PSKc, security policy.
+# Every border router on the network uses the same TLV, and the same TLV is added to
+# Home Assistant (Settings > Thread > Add dataset from TLV) and set as preferred, so
+# Matter pairs devices onto this network.
 # The device must be on the same network segment as Home Assistant (IPv6 route adverts, mDNS).
 # https://esphome.io/components/openthread/
 packages:
@@ -23,11 +25,6 @@ substitutions:
   project_version: "v1.0.0"
   # Thread border routing needs IPv6 on the LAN side
   ipv6_enable: "true"
-  # Thread network (shared by every border router on it)
-  thread_network_name: "mr-thread"
-  thread_channel: "25"
-  thread_pan_id: "0xb27a"
-  thread_ext_pan_id: "0xf686dd38a452debc"
 
 esphome:
   comment: "${device_description}"
@@ -54,14 +51,9 @@ captive_portal: !remove
 
 openthread:
   border_router: {}
-  # Always apply the network values below; without this the dataset saved in flash
-  # on first boot wins and later YAML changes (name, channel, ...) are ignored.
+  # Always apply thread_tlv; without this the dataset saved in flash wins over the YAML.
   force_dataset: true
-  network_name: "${thread_network_name}"
-  channel: ${thread_channel}
-  pan_id: ${thread_pan_id}
-  ext_pan_id: ${thread_ext_pan_id}
-  network_key: !secret thread_network_key
+  tlv: !secret thread_tlv
 
 dashboard_import:
   package_import_url: github://avandeweghe/esphome_config/devices/esp32-c6-thread-br.yaml@main
