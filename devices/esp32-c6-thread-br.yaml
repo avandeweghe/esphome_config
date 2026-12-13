@@ -24,7 +24,7 @@ substitutions:
   # Thread border routing needs IPv6 on the LAN side
   ipv6_enable: "true"
   # Thread network (shared by every border router on it)
-  thread_network_name: "vdw-thread"
+  thread_network_name: "mr-thread"
   thread_channel: "25"
   thread_pan_id: "0xb27a"
   thread_ext_pan_id: "0xf686dd38a452debc"
