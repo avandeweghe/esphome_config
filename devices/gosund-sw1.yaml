@@ -90,22 +90,22 @@ select:
     initial_option: Relay
     options:
       - Relay
-      - Event
-      - Relay + Event
+      - Programmable
+      - Both
 
   # Independent of Short Press Mode.
-  # Same options as Short Press Mode: Relay toggles the relay, Event sends the Button Event, Relay + Event does both.
+  # Same options as Short Press Mode: Relay toggles the relay, Programmable sends the Button Event, Both does both.
   - platform: template
     name: "Long Press Mode"
     id: long_press_mode
     entity_category: config
     optimistic: true
     restore_value: true
-    initial_option: Event
+    initial_option: Programmable
     options:
       - Relay
-      - Event
-      - Relay + Event
+      - Programmable
+      - Both
 
 event:
   - platform: template
@@ -140,7 +140,7 @@ binary_sensor:
             condition:
               lambda: |-
                 auto m = id(button_mode).current_option();
-                return m == "Relay" || m == "Relay + Event";
+                return m == "Relay" || m == "Both";
             then:
               - light.toggle: light1
     on_multi_click:
@@ -163,7 +163,7 @@ binary_sensor:
               condition:
                 lambda: |-
                   auto m = id(button_mode).current_option();
-                  return m == "Event" || m == "Relay + Event";
+                  return m == "Programmable" || m == "Both";
               then:
                 - event.trigger:
                     id: button_event
@@ -177,7 +177,7 @@ binary_sensor:
               condition:
                 lambda: |-
                   auto m = id(button_mode).current_option();
-                  return m == "Event" || m == "Relay + Event";
+                  return m == "Programmable" || m == "Both";
               then:
                 - event.trigger:
                     id: button_event
@@ -191,14 +191,14 @@ binary_sensor:
               condition:
                 lambda: |-
                   auto m = id(long_press_mode).current_option();
-                  return m == "Relay" || m == "Relay + Event";
+                  return m == "Relay" || m == "Both";
               then:
                 - light.toggle: light1
           - if:
               condition:
                 lambda: |-
                   auto m = id(long_press_mode).current_option();
-                  return m == "Event" || m == "Relay + Event";
+                  return m == "Programmable" || m == "Both";
               then:
                 - event.trigger:
                     id: button_event
