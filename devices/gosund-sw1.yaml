@@ -93,18 +93,17 @@ select:
       - Programmable
 
   # Independent of Button Mode (which sets the short-press behaviour).
+  # Relay = long press toggles the relay; Programmable = long press only sends the event.
   - platform: template
     name: "Long Press Mode"
     id: long_press_mode
     entity_category: config
     optimistic: true
     restore_value: true
-    initial_option: None
+    initial_option: Programmable
     options:
-      - None
       - Relay
-      - Event
-      - Relay + Event
+      - Programmable
 
 event:
   - platform: template
@@ -194,15 +193,13 @@ binary_sensor:
           - if:
               condition:
                 lambda: |-
-                  auto m = id(long_press_mode).current_option();
-                  return m == "Relay" || m == "Relay + Event";
+                  return id(long_press_mode).current_option() == "Relay";
               then:
                 - light.toggle: light1
           - if:
               condition:
                 lambda: |-
-                  auto m = id(long_press_mode).current_option();
-                  return m == "Event" || m == "Relay + Event";
+                  return id(long_press_mode).current_option() == "Programmable";
               then:
                 - event.trigger:
                     id: button_event
