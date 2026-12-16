@@ -113,6 +113,20 @@ select:
       - Relay
       - Programmable
 
+  # Independent of Button Mode (which sets the short-press behaviour).
+  - platform: template
+    name: "Long Press Mode"
+    id: long_press_mode
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_option: None
+    options:
+      - None
+      - Relay
+      - Event
+      - Relay + Event
+
 event:
   - platform: template
     name: "Button Event"
@@ -197,17 +211,23 @@ binary_sensor:
           - ON for at least 1500ms
         invalid_cooldown: 0s
         then:
+          # Long press (1.5 s) is configured separately from the short press.
           - if:
               condition:
-                select.is:
-                  id: button_mode
-                  options: Programmable
+                lambda: |-
+                  auto m = id(long_press_mode).current_option();
+                  return m == "Relay" || m == "Relay + Event";
+              then:
+                - light.toggle: light1
+          - if:
+              condition:
+                lambda: |-
+                  auto m = id(long_press_mode).current_option();
+                  return m == "Event" || m == "Relay + Event";
               then:
                 - event.trigger:
                     id: button_event
                     event_type: long_press
-                # Manual fallback: also toggle the relay so power works without Home Assistant
-                - light.toggle: light1
       # Hold 8 s for a factory reset (same as Relay mode).
       - timing:
           - ON for at least 8s
