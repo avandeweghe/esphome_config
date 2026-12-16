@@ -89,20 +89,22 @@ select:
     initial_option: Relay
     options:
       - Relay
-      - Programmable
+      - Event
+      - Relay + Event
 
   # Independent of Short Press Mode.
-  # Relay = long press toggles the relay; Programmable = long press only sends the event.
+  # Same options as Short Press Mode: Relay toggles the relay, Event sends the Button Event, Relay + Event does both.
   - platform: template
     name: "Long Press Mode"
     id: long_press_mode
     entity_category: config
     optimistic: true
     restore_value: true
-    initial_option: Programmable
+    initial_option: Event
     options:
       - Relay
-      - Programmable
+      - Event
+      - Relay + Event
 
 event:
   - platform: template
@@ -135,24 +137,19 @@ binary_sensor:
       then:
         - if:
             condition:
-              select.is:
-                id: button_mode
-                options: Relay
+              lambda: |-
+                auto m = id(button_mode).current_option();
+                return m == "Relay" || m == "Relay + Event";
             then:
               - light.toggle: light1
     on_multi_click:
+      # Hold 8 s for a factory reset.
       - timing:
           - ON for at least 8s
         then:
-          - if:
-              condition:
-                select.is:
-                  id: button_mode
-                  options: Relay
-              then:
-                - button.press: Reset
+          - button.press: Reset
 
-      # In Programmable mode, the button reports events without toggling the relay.
+      # Event modes: the button reports click events.
       # Strictly below 1s / 300ms keeps the click and long-press windows separate.
       - timing:
           - ON for at most 999ms
@@ -163,9 +160,9 @@ binary_sensor:
         then:
           - if:
               condition:
-                select.is:
-                  id: button_mode
-                  options: Programmable
+                lambda: |-
+                  auto m = id(button_mode).current_option();
+                  return m == "Event" || m == "Relay + Event";
               then:
                 - event.trigger:
                     id: button_event
@@ -177,9 +174,9 @@ binary_sensor:
         then:
           - if:
               condition:
-                select.is:
-                  id: button_mode
-                  options: Programmable
+                lambda: |-
+                  auto m = id(button_mode).current_option();
+                  return m == "Event" || m == "Relay + Event";
               then:
                 - event.trigger:
                     id: button_event
@@ -192,29 +189,19 @@ binary_sensor:
           - if:
               condition:
                 lambda: |-
-                  return id(long_press_mode).current_option() == "Relay";
+                  auto m = id(long_press_mode).current_option();
+                  return m == "Relay" || m == "Relay + Event";
               then:
                 - light.toggle: light1
           - if:
               condition:
                 lambda: |-
-                  return id(long_press_mode).current_option() == "Programmable";
+                  auto m = id(long_press_mode).current_option();
+                  return m == "Event" || m == "Relay + Event";
               then:
                 - event.trigger:
                     id: button_event
                     event_type: long_press
-      # Hold 8 s for a factory reset (same as Relay mode).
-      - timing:
-          - ON for at least 8s
-        invalid_cooldown: 0s
-        then:
-          - if:
-              condition:
-                select.is:
-                  id: button_mode
-                  options: Programmable
-              then:
-                - button.press: Reset
 
 output:
   # Relay
