@@ -23,7 +23,7 @@ substitutions:
   project_version: "v3.0.7"
   # Restore the relay (GPO switch) upon reboot to state:
   light_restore_mode: RESTORE_DEFAULT_OFF
-  # Defaults for the Power On State and Button Mode selects (used until changed from Home Assistant).
+  # Defaults for the Power On State and Short Press Mode selects (used until changed from Home Assistant).
   # power_on_state_index: 1 = Always Off, 2 = Always On, 3 = Restore Power Off State (must match power_on_state)
   power_on_state: "Restore Power Off State"
   power_on_state_index: "3"
@@ -103,7 +103,7 @@ select:
             id(restore_mode)=i+1;
 
   - platform: template
-    name: "Button Mode"
+    name: "Short Press Mode"
     id: button_mode
     entity_category: config
     optimistic: true
@@ -113,7 +113,7 @@ select:
       - Relay
       - Programmable
 
-  # Independent of Button Mode (which sets the short-press behaviour).
+  # Independent of Short Press Mode.
   # Relay = long press toggles the relay; Programmable = long press only sends the event.
   - platform: template
     name: "Long Press Mode"
