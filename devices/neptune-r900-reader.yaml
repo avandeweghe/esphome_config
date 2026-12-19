@@ -34,6 +34,9 @@ substitutions:
   # m³ per count of the Consumption field. 0.001 (1 L) on metric E-Coder R900i registers;
   # check it against the register's digits and adjust (US meters often count 0.1 or 1 ft³/gal).
   consumption_scale: "0.001"
+  # Your meter's R900 ID (10 digits, from Meter Discovery); the Meter ID box starts with this
+  # and can be changed from HA. Empty = not set yet.
+  meter_id: ""
 
 esphome:
   comment: "${device_description}"
@@ -314,7 +317,7 @@ text:
     mode: text
     optimistic: true
     restore_value: true
-    initial_value: ""
+    initial_value: "${meter_id}"
     max_length: 10
     entity_category: config
 
@@ -324,8 +327,9 @@ number:
     id: rf_frequency
     icon: mdi:sine-wave
     unit_of_measurement: MHz
-    min_value: 902
-    max_value: 928
+    # The R900 hops over about 911.1-919.1 MHz; anywhere in that band hears the same share
+    min_value: 911.4
+    max_value: 918.8
     step: 0.01
     mode: box
     optimistic: true
