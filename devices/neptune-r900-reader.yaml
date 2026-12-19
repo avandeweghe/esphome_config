@@ -303,7 +303,6 @@ globals:
     initial_value: '-1'
   - id: scan_hits
     type: std::array<uint32_t, 14>
-    initial_value: '{}'
 
 script:
   - id: frequency_scan
