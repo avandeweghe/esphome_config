@@ -1,0 +1,547 @@
+# Neptune R900 / E-Coder R900i water meter reader (ESP32-C3 + CC1101, 900 MHz). PROTOTYPE.
+# The meter's R900 endpoint broadcasts an unencrypted OOK packet every ~14 s (consumption,
+# leak, backflow and no-use flags); this listens with a CC1101 in async OOK mode and decodes
+# the raw pulses on the ESP32 (port of rtlamr's r900 parser, Reed-Solomon checked).
+# The CC1101 hears one narrow channel while an SDR sees ~2.4 MHz, so it may catch only some
+# packets; the RF stats, Frequency Scan and the Frequency / Filter Bandwidth controls are for tuning.
+# Use a CC1101 module (and antenna) built for 868/915 MHz; the common 433 MHz ones are deaf here.
+# Board: ESP32-C3 SuperMini, wired like the other C3 + CC1101 builds (CC1101 pin -> C3):
+#   1 GND, 2 VCC (3.3 V), 3 GDO0 -> GPIO3 (data), 4 CSN -> GPIO7, 5 SCK -> GPIO4,
+#   6 MOSI -> GPIO6, 7 MISO -> GPIO5, 8 GDO2 unused.
+# First run: leave Meter ID empty and turn on Meter Discovery; the log and the
+# Last Meter Heard sensor show every R900 in range (neighbours too). Put yours in Meter ID.
+packages:
+  base: !include ../common/base.yaml
+  wifi: !include ../common/wifi.yaml
+  esp32: !include ../common/esp32.yaml
+
+substitutions:
+  # Default name
+  name: "water-meter-reader"
+  # Default friendly name
+  friendly_name: "Water Meter Reader"
+  # Description as appears in ESPHome & top of webserver page
+  device_description: "Neptune R900 water meter reader (ESP32-C3 + CC1101)"
+  # Project Name
+  project_name: "Neptune.R900-Reader"
+  # Release version of this yaml file
+  project_version: "v0.2.0"
+  # CC1101 pins
+  cc1101_cs_pin: GPIO7
+  cc1101_data_pin: GPIO3
+  # m³ per count of the Consumption field. 0.001 (1 L) on metric E-Coder R900i registers;
+  # check it against the register's digits and adjust (US meters often count 0.1 or 1 ft³/gal).
+  consumption_scale: "0.001"
+  # Frequency Scan: 14 steps of 0.4 MHz from 910.0 MHz, this long at each
+  scan_dwell: 5min
+
+esphome:
+  comment: "${device_description}"
+  project:
+    name: "${project_name}"
+    version: "${project_version}"
+  on_boot:
+    priority: -100
+    then:
+      - cc1101.set_frequency:
+          id: transceiver
+          value: !lambda 'return id(rf_frequency).state * 1e6f;'
+      - cc1101.begin_rx: transceiver
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+spi:
+  clk_pin: GPIO4
+  miso_pin: GPIO5
+  mosi_pin: GPIO6
+
+cc1101:
+  id: transceiver
+  cs_pin: ${cc1101_cs_pin}
+  # GDO0 carries the received data; begin_rx sets the shared pin to input
+  gdo0_pin:
+    number: ${cc1101_data_pin}
+    allow_other_uses: true
+  # rtlamr's R900 centre frequency; the Frequency number below overrides it at boot
+  frequency: 912.38MHz
+  modulation_type: ASK/OOK
+  # One chip = 1/32768 s (30.5 µs)
+  symbol_rate: 32768
+  filter_bandwidth: 812kHz
+
+remote_receiver:
+  id: rf_rx
+  pin:
+    number: ${cc1101_data_pin}
+    allow_other_uses: true
+  # Chips are 30.5 µs; a packet is ~7 ms with no gap over ~125 µs, and ends in silence
+  filter: 8us
+  idle: 1ms
+  # C3 RMT memory comes in 48-symbol blocks; a packet is ~120-160 symbols
+  rmt_symbols: 96
+  receive_symbols: 256
+  buffer_size: 10kb
+  on_raw:
+    then:
+      - lambda: |-
+          // Neptune R900 decoder for raw OOK pulse trains (remote_receiver on_raw: x = signed µs,
+          // + = carrier on, - = off). Ported from rtlamr's r900 parser:
+          //   chip rate 32768/s; preamble = 16 Manchester zeros ("01" x16) then sync A9 66 69 65;
+          //   payload 168 chips = 42 base-6 digits (4 chips each: 0011 0101 0110 1100 1010 1001)
+          //   = 21 symbols of 5 bits (6*hi+lo, must be <= 31): 16 data + 5 Reed-Solomon parity,
+          //   RS over GF(32) poly 37, roots a^29..a^33, data padded with 10 zero symbols.
+          // Fields (MSB first): ID 32, Unkn1 8, NoUse 6, BackFlow 2, Consumption 24, Unkn3 2, Leak 4, LeakNow 2.
+          struct R900 {
+            struct Msg {
+              uint32_t id, consumption;
+              uint8_t unkn1, nouse, backflow, unkn3, leak, leaknow;
+            };
+            static const uint8_t *gexp() {
+              static uint8_t t[62];
+              static bool init = false;
+              if (!init) {
+                int v = 1;
+                for (int i = 0; i < 31; i++) {
+                  t[i] = t[i + 31] = (uint8_t) v;
+                  v <<= 1;
+                  if (v & 32) v ^= 37;
+                }
+                init = true;
+              }
+              return t;
+            }
+            static uint8_t gmul(uint8_t a, uint8_t b) {
+              if (!a || !b) return 0;
+              static uint8_t lg[32];
+              static bool init = false;
+              const uint8_t *e = gexp();
+              if (!init) {
+                for (int i = 0; i < 31; i++) lg[e[i]] = (uint8_t) i;
+                init = true;
+              }
+              return e[lg[a] + lg[b]];
+            }
+            // All five syndromes zero, exactly as rtlamr's field.Syndrome(buf, 5, 29).
+            static bool rs_ok(const uint8_t *sym) {
+              uint8_t buf[31] = {0};
+              for (int i = 0; i < 16; i++) buf[i] = sym[i];
+              for (int i = 0; i < 5; i++) buf[26 + i] = sym[16 + i];
+              const uint8_t *e = gexp();
+              for (int k = 0; k < 5; k++) {
+                uint8_t r = e[(29 + k) % 31], s = buf[0];
+                for (int i = 1; i < 31; i++) s = gmul(s, r) ^ buf[i];
+                if (s) return false;
+              }
+              return true;
+            }
+            static int digit(const uint8_t *c) {
+              int v = (c[0] << 3) | (c[1] << 2) | (c[2] << 1) | c[3];
+              switch (v) {
+                case 0x3: return 0;
+                case 0x5: return 1;
+                case 0x6: return 2;
+                case 0xC: return 3;
+                case 0xA: return 4;
+                case 0x9: return 5;
+                default: return -1;
+              }
+            }
+            // c points at the first payload chip; needs 168 chips.
+            static bool payload(const uint8_t *c, Msg &m) {
+              uint8_t sym[21];
+              for (int i = 0; i < 21; i++) {
+                int hi = digit(c + 8 * i), lo = digit(c + 8 * i + 4);
+                if (hi < 0 || lo < 0 || hi * 6 + lo > 31) return false;
+                sym[i] = (uint8_t) (hi * 6 + lo);
+              }
+              if (!rs_ok(sym)) return false;
+              uint8_t b[80];
+              for (int i = 0; i < 16; i++)
+                for (int j = 0; j < 5; j++) b[5 * i + j] = (sym[i] >> (4 - j)) & 1;
+              auto f = [&](int from, int n) {
+                uint32_t v = 0;
+                for (int i = 0; i < n; i++) v = (v << 1) | b[from + i];
+                return v;
+              };
+              m.id = f(0, 32);
+              m.unkn1 = f(32, 8);
+              m.nouse = f(40, 6);
+              m.backflow = f(46, 2);
+              m.consumption = f(48, 24);
+              m.unkn3 = f(72, 2);
+              m.leak = f(74, 4);
+              m.leaknow = f(78, 2);
+              return true;
+            }
+            // Pulse train -> chips -> sync search -> payload. Each preamble candidate (a run of
+            // >= 12 single-chip pulses) gives the chip time T and the slicer's mark stretch b
+            // (marks come out T+b long, spaces T-b): T = (mean mark + mean space)/2 and
+            // b = (mean mark - mean space)/2. Every pulse is then rounded on its own after
+            // removing b, so timing errors never accumulate along the packet. The nominal
+            // 32768/s chip rate without correction is the fallback, and both polarities are tried.
+            // Returns the number of valid packets written to out; syncs counts sync words seen.
+            static int decode(const std::vector<int32_t> &x, Msg *out, int max_out, int *syncs) {
+              static const char *SYNC = "0101010101010101" "10101001011001100110100101100101";
+              const int SL = 48, PL = 168, MAXC = SL + PL + 64, RUN = 12;
+              static uint8_t ch[MAXC];
+              const float T0 = 1e6f / 32768.0f;
+              int found = 0;
+              const size_t nx = x.size();
+              size_t a = 0;
+              while (a + RUN < nx && found < max_out) {
+                size_t r = 0;  // length of the single-chip run starting at a
+                while (a + r < nx) {
+                  int d = x[a + r] < 0 ? -x[a + r] : x[a + r];
+                  if (d < T0 * 0.4f || d > T0 * 1.6f) break;
+                  r++;
+                }
+                if (r < (size_t) RUN) {
+                  a += r ? r : 1;
+                  continue;
+                }
+                float sp = 0, sn = 0;
+                int np = 0, nn = 0;
+                for (size_t i = a + 1; i < a + r; i++) {  // the first pulse may merge with the gap
+                  if (x[i] > 0) sp += x[i], np++;
+                  else sn -= x[i], nn++;
+                }
+                const float Tm = (np && nn) ? (sp / np + sn / nn) / 2 : T0;
+                const float bm = (np && nn) ? (sp / np - sn / nn) / 2 : 0;
+                bool ok = false;
+                for (int it = 0; it < 4 && !ok; it++) {
+                  const int pol = it & 1;
+                  const float T = it < 2 ? Tm : T0, b = it < 2 ? bm : 0;
+                  int n = 0;
+                  for (size_t i = a; i < nx && n < MAXC; i++) {
+                    int d = x[i];
+                    float len = d > 0 ? d - b : -d + b;
+                    long k = lroundf(len / T);
+                    if (k < 1) k = 1;
+                    if (k > 16) k = 16;
+                    uint8_t lvl = ((d > 0) ^ pol) ? 1 : 0;
+                    for (long j = 0; j < k && n < MAXC; j++) ch[n++] = lvl;
+                  }
+                  for (int s = 0; s + SL + PL <= n; s++) {
+                    int miss = 0;
+                    for (int j = 0; j < SL && miss <= 2; j++) miss += ch[s + j] != (SYNC[j] - '0');
+                    if (miss > 2) continue;
+                    if (syncs && it == 0) (*syncs)++;
+                    if (payload(ch + s + SL, out[found])) {
+                      found++;
+                      ok = true;
+                      break;
+                    }
+                  }
+                }
+                a += r;  // past this candidate run
+              }
+              return found;
+            }
+          };
+          id(rf_frames)++;
+          if (x.size() > id(rf_longest)) id(rf_longest) = x.size();
+          // A packet is > 100 pulses; skip short noise bursts cheaply
+          if (x.size() < 80) return;
+          R900::Msg msgs[2];
+          int syncs = 0;
+          int n = R900::decode(x, msgs, 2, &syncs);
+          id(rf_syncs) += syncs;
+          if (syncs && !n) ESP_LOGD("r900", "sync seen but packet failed checks (%u pulses)", (unsigned) x.size());
+          const std::string want = id(meter_id).state;
+          for (int i = 0; i < n; i++) {
+            const R900::Msg &m = msgs[i];
+            id(rf_packets)++;
+            char line[160];
+            snprintf(line, sizeof(line),
+                     "ID %u Consumption %u Unkn1 0x%02X NoUse %u BackFlow %u Unkn3 %u Leak %u LeakNow %u",
+                     (unsigned) m.id, (unsigned) m.consumption, m.unkn1, m.nouse, m.backflow, m.unkn3, m.leak,
+                     m.leaknow);
+            ESP_LOGI("r900", "%s", line);
+            if (id(meter_discovery).state) id(last_meter_heard).publish_state(line);
+            const bool mine = !want.empty() && strtoul(want.c_str(), nullptr, 10) == m.id;
+            if (id(scan_step) >= 0 && (mine || want.empty())) id(scan_hits)[id(scan_step)]++;
+            if (!mine) continue;
+            id(my_packets)++;
+            id(last_my_packet) = millis();
+            id(meter_online).publish_state(true);
+            id(water_consumption).publish_state(m.consumption * ${consumption_scale});
+            id(leak_now).publish_state(m.leaknow);
+            id(water_leak).publish_state(m.leaknow > 0);
+            id(leak_days).publish_state(m.leak);
+            id(backflow).publish_state(m.backflow);
+            id(no_use_days).publish_state(m.nouse);
+          }
+
+globals:
+  # Per-minute RF counters (published by the interval below, then reset)
+  - id: rf_frames
+    type: uint32_t
+    initial_value: '0'
+  - id: rf_syncs
+    type: uint32_t
+    initial_value: '0'
+  - id: rf_packets
+    type: uint32_t
+    initial_value: '0'
+  - id: my_packets
+    type: uint32_t
+    initial_value: '0'
+  - id: last_my_packet
+    type: uint32_t
+    initial_value: '0'
+  - id: rf_longest
+    type: uint32_t
+    initial_value: '0'
+  # Frequency Scan state: current step (-1 = not scanning) and packets heard per step
+  - id: scan_step
+    type: int
+    initial_value: '-1'
+  - id: scan_hits
+    type: std::array<uint32_t, 14>
+    initial_value: '{}'
+
+script:
+  - id: frequency_scan
+    mode: restart
+    then:
+      - lambda: 'id(scan_hits).fill(0);'
+      - repeat:
+          count: 14
+          then:
+            - lambda: |-
+                id(scan_step) = iteration;
+                auto call = id(rf_frequency).make_call();
+                call.set_value(910.0f + 0.4f * iteration);
+                call.perform();
+                ESP_LOGI("scan", "step %d: %.1f MHz", (int) iteration, 910.0f + 0.4f * iteration);
+            - delay: ${scan_dwell}
+            - lambda: |-
+                std::string r;
+                char buf[24];
+                for (int i = 0; i <= (int) iteration; i++) {
+                  snprintf(buf, sizeof(buf), "%s%.1f:%u", i ? " " : "", 910.0f + 0.4f * i, (unsigned) id(scan_hits)[i]);
+                  r += buf;
+                }
+                id(scan_results).publish_state(r);
+      # Settle on the step that heard the most (stay at 912.38 MHz if none heard anything)
+      - lambda: |-
+          int best = -1;
+          uint32_t most = 0;
+          for (int i = 0; i < 14; i++)
+            if (id(scan_hits)[i] > most) most = id(scan_hits)[i], best = i;
+          id(scan_step) = -1;
+          auto call = id(rf_frequency).make_call();
+          call.set_value(best >= 0 ? 910.0f + 0.4f * best : 912.38f);
+          call.perform();
+          ESP_LOGI("scan", "done, best step %d (%u packets)", best, (unsigned) most);
+          id(frequency_scan_switch).publish_state(false);
+
+interval:
+  - interval: 60s
+    then:
+      - lambda: |-
+          id(stat_frames).publish_state(id(rf_frames));
+          id(stat_syncs).publish_state(id(rf_syncs));
+          id(stat_packets).publish_state(id(rf_packets));
+          id(stat_my_packets).publish_state(id(my_packets));
+          id(stat_longest).publish_state(id(rf_longest));
+          id(rf_frames) = id(rf_syncs) = id(rf_packets) = id(my_packets) = id(rf_longest) = 0;
+          // Meter Signal goes off after 10 minutes without a packet from our meter
+          if (id(last_my_packet) == 0 || millis() - id(last_my_packet) > 600000)
+            id(meter_online).publish_state(false);
+
+text:
+  - platform: template
+    name: "Meter ID"
+    id: meter_id
+    icon: mdi:identifier
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: ""
+    max_length: 10
+    entity_category: config
+
+number:
+  - platform: template
+    name: "Frequency"
+    id: rf_frequency
+    icon: mdi:sine-wave
+    unit_of_measurement: MHz
+    min_value: 902
+    max_value: 928
+    step: 0.01
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 912.38
+    entity_category: config
+    on_value:
+      then:
+        - cc1101.set_frequency:
+            id: transceiver
+            value: !lambda 'return x * 1e6f;'
+        - cc1101.begin_rx: transceiver
+
+select:
+  - platform: template
+    name: "Filter Bandwidth"
+    id: rf_bandwidth
+    icon: mdi:arrow-expand-horizontal
+    options: ["203 kHz", "325 kHz", "406 kHz", "541 kHz", "650 kHz", "812 kHz"]
+    initial_option: "812 kHz"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    on_value:
+      then:
+        - cc1101.set_filter_bandwidth:
+            id: transceiver
+            value: !lambda 'return atof(x.c_str()) * 1000.0f;'
+        - cc1101.begin_rx: transceiver
+
+switch:
+  - platform: template
+    name: "Frequency Scan"
+    id: frequency_scan_switch
+    icon: mdi:magnify-scan
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    entity_category: config
+    turn_on_action:
+      - script.execute: frequency_scan
+    turn_off_action:
+      - script.stop: frequency_scan
+      - lambda: 'id(scan_step) = -1;'
+  - platform: template
+    name: "Meter Discovery"
+    id: meter_discovery
+    icon: mdi:radar
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+    turn_off_action:
+      - text_sensor.template.publish:
+          id: last_meter_heard
+          state: ""
+
+text_sensor:
+  - platform: template
+    name: "Frequency Scan Results"
+    id: scan_results
+    icon: mdi:chart-bar
+    entity_category: diagnostic
+  - platform: template
+    name: "Last Meter Heard"
+    id: last_meter_heard
+    icon: mdi:water-pump
+    entity_category: diagnostic
+
+binary_sensor:
+  - platform: template
+    name: "Water Leak"
+    id: water_leak
+    device_class: moisture
+  - platform: template
+    name: "Meter Signal"
+    id: meter_online
+    device_class: connectivity
+    entity_category: diagnostic
+
+sensor:
+  - platform: template
+    name: "Water Consumption"
+    id: water_consumption
+    unit_of_measurement: "m³"
+    device_class: water
+    state_class: total_increasing
+    accuracy_decimals: 3
+    icon: mdi:water
+    # The meter repeats the same reading every ~14 s; pass changes, plus one every 10 min
+    filters:
+      - or:
+          - delta: 0.0005
+          - throttle: 10min
+  - platform: template
+    name: "Leak Now"
+    id: leak_now
+    icon: mdi:water-alert
+    accuracy_decimals: 0
+    # 0 none, 1 intermittent, 2 continuous (past 24 h)
+    filters:
+      - or:
+          - delta: 0.5
+          - throttle: 10min
+  - platform: template
+    name: "Leak Days (35 d)"
+    id: leak_days
+    icon: mdi:calendar-alert
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - or:
+          - delta: 0.5
+          - throttle: 10min
+  - platform: template
+    name: "Backflow (35 d)"
+    id: backflow
+    icon: mdi:swap-horizontal
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - or:
+          - delta: 0.5
+          - throttle: 10min
+  - platform: template
+    name: "No-Use Days (35 d)"
+    id: no_use_days
+    icon: mdi:calendar-blank
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - or:
+          - delta: 0.5
+          - throttle: 10min
+  - platform: template
+    name: "RF Frames per Minute"
+    id: stat_frames
+    icon: mdi:radio-tower
+    unit_of_measurement: "/min"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+  - platform: template
+    name: "Longest RF Frame"
+    id: stat_longest
+    icon: mdi:ruler
+    unit_of_measurement: "pulses"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+  - platform: template
+    name: "RF Sync Words per Minute"
+    id: stat_syncs
+    icon: mdi:radio-tower
+    unit_of_measurement: "/min"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+  - platform: template
+    name: "R900 Packets per Minute"
+    id: stat_packets
+    icon: mdi:radio-tower
+    unit_of_measurement: "/min"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+  - platform: template
+    name: "My Meter Packets per Minute"
+    id: stat_my_packets
+    icon: mdi:radio-tower
+    unit_of_measurement: "/min"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+
+dashboard_import:
+  package_import_url: github://avandeweghe/esphome_config/devices/neptune-r900-reader.yaml@main
