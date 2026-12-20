@@ -27,7 +27,7 @@ substitutions:
   # Project Name
   project_name: "Neptune.R900-Reader"
   # Release version of this yaml file
-  project_version: "v0.4.0"
+  project_version: "v0.4.1"
   # CC1101 pins
   cc1101_cs_pin: GPIO7
   cc1101_data_pin: GPIO3
@@ -278,7 +278,9 @@ cc1101:
             id(water_leak).publish_state(m.leaknow > 0);
             id(leak_days).publish_state(m.leak);
             id(backflow).publish_state(m.backflow);
-            id(no_use_days).publish_state(m.nouse);
+            // Only the low 3 bits are the no-use bucket (0 none ... 6 all 35 days); some meters
+            // set undocumented higher bits (e.g. 32), which rtlamr's 6-bit field includes
+            id(no_use_days).publish_state(m.nouse & 7);
           }
 
 globals:
