@@ -20,7 +20,7 @@ substitutions:
   # Project Name
   project_name: "Wireless-Tag.WT32-ETH01-GPS-NTP"
   # Release version of this yaml file
-  project_version: "v1.0.0"
+  project_version: "v1.1.0"
   # GPS pins
   gps_rx_pin: GPIO5   # from GPS TXD
   gps_tx_pin: GPIO17  # to GPS RXD
@@ -52,7 +52,7 @@ ethernet:
 external_components:
   - source: github://avandeweghe/esphome-gps-ntp-server@main
     components: [ntp_server]
-    refresh: 1d
+    refresh: 0s
 
 uart:
   id: gps_uart
@@ -86,6 +86,10 @@ time:
 ntp_server:
   gps_id: gps_module
   pps_pin: ${gps_pps_pin}
+  # Stay silent until PPS + GPS fix have been good for a minute
+  respond_when_unsynced: false
+  min_lock_time: 60s
+  holdover: 30s
   synced:
     name: "NTP Synced"
   requests:
