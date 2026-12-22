@@ -1,0 +1,95 @@
+# GPS-disciplined stratum-1 NTP server: WT32-ETH01 (wired Ethernet, LAN8720 PHY) + u-blox NEO-M8N.
+# The ntp_server component (github.com/avandeweghe/esphome-gps-ntp-server) stamps each UTC second
+# from the GPS PPS pulse and takes its number from the NMEA sentences.
+# Wiring (GPS pin -> WT32-ETH01): VCC -> 3V3, GND -> GND, TXD -> RXD (IO5), RXD -> TXD (IO17),
+#   PPS -> IO35. UART0 (TX0/RX0) stays free for flashing.
+# A static address is site-specific: set ethernet: manual_ip: in the dashboard device file.
+# The first flash is over serial (IO0 to GND while powering up).
+packages:
+  base: !include ../common/base.yaml
+  ethernet: !include ../common/ethernet.yaml
+  esp32: !include ../common/esp32.yaml
+
+substitutions:
+  # Default name
+  name: "gps-ntp"
+  # Default friendly name
+  friendly_name: "GPS NTP Server"
+  # Description as appears in ESPHome & top of webserver page
+  device_description: "GPS NTP server (WT32-ETH01 + NEO-M8N)"
+  # Project Name
+  project_name: "Wireless-Tag.WT32-ETH01-GPS-NTP"
+  # Release version of this yaml file
+  project_version: "v1.0.0"
+  # GPS pins
+  gps_rx_pin: GPIO5   # from GPS TXD
+  gps_tx_pin: GPIO17  # to GPS RXD
+  gps_pps_pin: GPIO35
+
+esphome:
+  comment: "${device_description}"
+  project:
+    name: "${project_name}"
+    version: "${project_version}"
+
+esp32:
+  board: wt32-eth01
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+ethernet:
+  type: LAN8720
+  mdc_pin: GPIO23
+  mdio_pin: GPIO18
+  clk:
+    pin: GPIO0
+    mode: CLK_EXT_IN
+  phy_addr: 1
+  power_pin: GPIO16
+
+external_components:
+  - source: github://avandeweghe/esphome-gps-ntp-server@main
+    components: [ntp_server]
+    refresh: 1d
+
+uart:
+  id: gps_uart
+  rx_pin: ${gps_rx_pin}
+  tx_pin: ${gps_tx_pin}
+  baud_rate: 9600
+
+gps:
+  id: gps_module
+  uart_id: gps_uart
+  latitude:
+    name: "GPS Latitude"
+  longitude:
+    name: "GPS Longitude"
+  altitude:
+    name: "GPS Altitude"
+  speed:
+    name: "GPS Speed"
+  course:
+    name: "GPS Course"
+  satellites:
+    name: "GPS Satellites"
+  hdop:
+    name: "GPS HDOP"
+
+time:
+  - platform: gps
+    id: gps_time
+    update_interval: 1h
+
+ntp_server:
+  gps_id: gps_module
+  pps_pin: ${gps_pps_pin}
+  synced:
+    name: "NTP Synced"
+  requests:
+    name: "NTP Requests"
+
+dashboard_import:
+  package_import_url: github://avandeweghe/esphome_config/devices/custom-gps-ntp-server.yaml@main
