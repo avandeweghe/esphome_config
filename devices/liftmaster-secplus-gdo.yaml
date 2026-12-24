@@ -30,6 +30,8 @@ substitutions:
   # Line polarity: false for the BSS138 level shifter, true for transistor (ratgdo) wiring
   gdo_invert_tx: "false"
   gdo_invert_rx: "false"
+  # Idle polling gap; longer values help an analog wall panel's light button (250ms-5s)
+  gdo_idle_poll: "1000ms"
 
 esphome:
   comment: "${device_description}"
@@ -48,7 +50,7 @@ external_components:
       type: git
       url: https://github.com/avandeweghe/esphome-ratgdo
       ref: main
-    refresh: 1h
+    refresh: 0s
     components: [ratgdo]
 
 ratgdo:
@@ -59,6 +61,7 @@ ratgdo:
   input_obst_pin: ${gdo_obst_pin}
   invert_tx: ${gdo_invert_tx}
   invert_rx: ${gdo_invert_rx}
+  secplus1_idle_poll_interval: ${gdo_idle_poll}
   on_sync_failed:
     then:
       - logger.log: "Garage opener sync failed: check wiring and polarity"
